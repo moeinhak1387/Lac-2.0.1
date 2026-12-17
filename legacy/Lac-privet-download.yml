@@ -1,0 +1,53 @@
+name: Private Downloader
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/download.yml'
+  workflow_dispatch:
+    inputs:
+      url1:
+        description: 'Download link 1'
+        required: true
+        default: 'https://www.dl.farsroid.com/game/Los-Angeles-Crimes-1.9.9(www.Farsroid.com).xapk'
+      url2:
+        description: 'Download link 2 (optional)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      URL1: ${{ inputs.url1 || 'https://www.dl.farsroid.com/game/Los-Angeles-Crimes-1.9.9(www.Farsroid.com).xapk' }}
+      URL2: ${{ inputs.url2 }}
+    steps:
+      - name: Download files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p downloads
+          for url in "$URL1" "$URL2"; do
+            [[ -z "$url" ]] && continue
+            name=$(basename "${url%%\?*}" | tr -c 'A-Za-z0-9._-' '_')
+            name="${name%_}"
+            [[ "$name" != "." && "$name" != ".." && -n "$name" ]]
+            test ! -e "downloads/$name"
+            curl --fail --location --globoff --proto '=https' --proto-redir '=https' --retry 3 --max-filesize 2147483647 --output "downloads/$name" -- "$url"
+            test -s "downloads/$name"
+            if [[ "$name" == *.xapk || "$name" == *.apk ]]; then
+              unzip -tq "downloads/$name"
+            fi
+          done
+          ls -lh downloads/
+      - name: Publish files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "download-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" downloads/* --target "$GITHUB_SHA" --title "Downloaded files" --notes "Files downloaded by GitHub Actions."
