@@ -1,0 +1,158 @@
+
+name: Build MoeinZone Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Find and extract project
+        shell: pwsh
+        run: |
+          $root = $env:GITHUB_WORKSPACE
+          $project = $root
+
+          if (!(Test-Path "$root/package.json")) {
+            $zip = Get-ChildItem -Path $root -Filter "*.zip" -Recurse |
+              Select-Object -First 1
+
+            if (!$zip) {
+              throw "ERROR: No ZIP file found."
+            }
+
+            $extract = "$env:RUNNER_TEMP/moeinzone-source"
+            New-Item -ItemType Directory -Force -Path $extract | Out-Null
+
+            Expand-Archive -Path $zip.FullName -DestinationPath $extract -Force
+
+            $package = Get-ChildItem -Path $extract -Filter "package.json" -Recurse |
+              Select-Object -First 1
+
+            if (!$package) {
+              throw "ERROR: package.json not found."
+            }
+
+            $project = $package.Directory.FullName
+          }
+
+          $required = @(
+            "package.json",
+            "main.js",
+            "preload.js",
+            "connect.html"
+          )
+
+          foreach ($file in $required) {
+            if (!(Test-Path (Join-Path $project $file))) {
+              throw "Missing file: $file"
+            }
+          }
+
+          "PROJECT_DIR=$project" | Out-File $env:GITHUB_ENV -Append
+
+          Write-Host "Project found: $project"
+
+      - name: Fix electron-builder configuration
+        shell: pwsh
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          @'
+          const fs = require("fs");
+
+          const file = "package.json";
+          const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
+
+          if (!pkg.build || typeof pkg.build !== "object") {
+            throw new Error("The build configuration is missing.");
+          }
+
+          let removed = 0;
+
+          function clean(obj) {
+            if (!obj || typeof obj !== "object") return;
+
+            if (Array.isArray(obj)) {
+              for (const item of obj) clean(item);
+              return;
+            }
+
+            if (Object.prototype.hasOwnProperty.call(obj, "artifactName")) {
+              delete obj.artifactName;
+              removed++;
+            }
+
+            for (const value of Object.values(obj)) {
+              clean(value);
+            }
+          }
+
+          clean(pkg.build);
+
+          fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
+
+          console.log("Removed invalid artifactName settings:", removed);
+          console.log("electron-builder will use its default file names.");
+          '@ | node
+
+      - name: Install dependencies
+        shell: pwsh
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          npm install --no-audit --no-fund
+
+      - name: Build Windows EXE
+        shell: pwsh
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npx electron-builder --win --x64 --publish never
+
+      - name: Verify EXE files
+        shell: pwsh
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          if (!(Test-Path "dist")) {
+            throw "ERROR: dist folder not found."
+          }
+
+          $files = Get-ChildItem "dist" -Filter "*.exe" -File
+
+          if ($files.Count -eq 0) {
+            throw "ERROR: No EXE files were generated."
+          }
+
+          New-Item -ItemType Directory -Force `
+            -Path "$env:GITHUB_WORKSPACE/output-exe" | Out-Null
+
+          Copy-Item $files.FullName `
+            -Destination "$env:GITHUB_WORKSPACE/output-exe"
+
+          Write-Host "Generated EXE files:"
+          Get-ChildItem "$env:GITHUB_WORKSPACE/output-exe"
+
+      - name: Upload EXE files
+        uses: actions/upload-artifact@v4
+        with:
+          name: MoeinZone-TS-exe
+          path: output-exe/*.exe
+          if-no-files-found: error
+          retention-days: 14
